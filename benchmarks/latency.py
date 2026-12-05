@@ -39,12 +39,26 @@ def benchmark_mode(source, signal, x, y, mode):
 
     buf = io.BytesIO()
     myoe.save_model(model, buf)
+    predictor = myoe.ContinuousPredictor(model, smoothing_alpha=0.5, min_confidence=0.45, min_dwell=1)
+    first_window = x[0]
+
+    def causal_step():
+        return predictor.update_window(first_window)
+
+    # Measure pure causal post-processing overhead (smoothing + dwell + abstention) from raw logits
+    sample_logits = predictor._window_to_logits(first_window)
+
+    def causal_postprocess_only():
+        return predictor._step_from_logits(sample_logits)
+
     return {
         'personalization_mode': model.personalization_mode,
         'adaptation_steps': model.metadata['adaptation_steps'],
         'personalization_seconds': round(personalization_seconds, 4),
         'model_batch_one': measure(model_one),
         'single_window_with_preprocessing': measure(window_and_predict),
+        'causal_step_end_to_end': measure(causal_step),
+        'causal_postprocess_overhead': measure(causal_postprocess_only),
         'full_recording': measure(lambda: myoe.predict_recording(model, signal)),
         'personalized_npz_bytes': len(buf.getvalue()),
         'parameters': sum(v.numel() for v in model.encoder.parameters()) + 1040,
@@ -60,13 +74,16 @@ def main():
     source = myoe.load_pretrained()
     modes = {mode: benchmark_mode(source, signal, x, y, mode) for mode in ('standard', 'fast')}
     speedup = modes['standard']['personalization_seconds'] / modes['fast']['personalization_seconds']
+    quality_timing = measure(lambda: myoe.assess_recording_quality(signal))
     result = {
         'scope': 'synthetic; full public API, one CPU thread',
         'platform': platform.platform(),
         'processor': platform.processor(),
         'python': platform.python_version(),
         'torch': torch.__version__,
+        'myoe': myoe.__version__,
         'personalization_speedup': round(speedup, 3),
+        'recording_quality_check': quality_timing,
         'modes': modes,
     }
     print(json.dumps(result, indent=2))

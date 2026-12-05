@@ -9,3 +9,21 @@ Target adaptation uses the source initialization, deterministic sampling, Adam, 
 `preprocess` accepts an array of shape `(10240, 16)` and returns 39 windows of shape `(16, 20)`. `predict_windows` operates on processed windows. The source checkpoint has no head, so `fit_head` or `personalize` must be called before prediction. Personalization expects 39 chronological windows for each of 16 gesture classes from one repetition per gesture. Use package functions to save and load personalized models as validated NPZ arrays. Personalized archives persist `personalization_mode` and schedule metadata (`adaptation_steps`, `warmup_steps`, `schedule_total_steps`, `schedule_type`, `peak_lr`, `min_lr`) in a schema-validated `metadata.json` entry; legacy v0.1.0 archives without `metadata.json` remain fully supported and default safely to inferred `standard` metadata without mutating weights. Load files only from trusted sources.
 
 The source recordings used a specific electrode montage from healthy adult volunteers. Signal units, hardware, electrode placement and preprocessing must match or be separately validated before interpreting predictions.
+
+## Causal temporal prediction (`myoe.temporal`)
+
+`ContinuousPredictor` wraps a personalized `MyoEModel` for strictly causal, window-by-window inference with explicit `.reset()` at trial or session boundaries:
+
+- **Causal logit EMA**: `smoothed_t = alpha * logits_t + (1 - alpha) * smoothed_{t-1}` (default `smoothing_alpha=0.5`; `None` or `1.0` disables smoothing).
+- **Confidence abstention**: abstains (`predicted_label=None`, `abstained=True`) when `max(softmax(smoothed_t)) < min_confidence` (default `0.45`; `None` or `0.0` disables abstention).
+- **Dwell filtering**: optional `min_dwell` (default `1`; set `2` for extra transition stability) requires `min_dwell` consecutive identical argmax windows before switching the committed gesture label.
+
+`predict_windows` and `predict_recording` remain stateless and bit-for-bit identical to v0.1.0.
+
+## Diagnostic quality checks (`myoe.quality`)
+
+`assess_recording_quality` and `assess_calibration_quality` are strictly advisory and never drop channels, impute samples, or alter model inputs/outputs. Per-channel metrics are evaluated on the cropped `[0.5, 4.5)` s physical-mV segment using GRABMyo Session 1 calibrated defaults:
+
+- **Errors** (`status="error"`): non-finite samples (`NaN`/`Inf`), dropout/dead channel (`RMS < 0.002 mV`), severe low amplitude (`rel_rms < 0.10`), severe spike/high-impedance anomaly (`rel_rms > 6.0`), and flatlined/detached electrode (`flatline_frac > 0.25` with `|dx| <= 1e-6 mV`).
+- **Warnings** (`status="warning"`): rail clipping/saturation (`clip_plateau_frac > 0.05` within `1e-4` relative of repeated rail extremes) and elevated DC offset (`|mean|/RMS > 0.05`).
+- **Calibration checks**: checks all recordings, gesture coverage/class balance, and (when a `MyoEModel` is supplied) advisory adapted-embedding mean cosine separability margin (`< 0.20` for 1-shot; `< 0.12` for multi-shot).

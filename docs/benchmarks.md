@@ -44,9 +44,17 @@ Exploratory GRABMyo Session 1 evaluation (`truncated_1000`, 1,000 updates on the
 - **1-shot calibration (recommended for Fast mode)**: all-seeds mean macro-F1 delta `-0.0019` (`0/25` `< -0.01`, worst `-0.0069`); seed-2101 all-draws mean delta `-0.0023` (`1/25` `< -0.01`); 100% stable; ~1.72×–1.93× faster.
 - **3-shot calibration (optional/caveated)**: all-seeds mean macro-F1 delta `-0.0059` (`7/25` `< -0.01`, worst `-0.0142`; seed-2101 `4/25` `< -0.01`, worst `-0.0186`). `Standard` (`T=2000`) remains the default for multi-repetition calibration.
 
-Synthetic CPU software timings from `python benchmarks/latency.py` (Windows 11, Ryzen 5 CPU, Python 3.14.4, PyTorch 2.15.0+cpu, one CPU thread, 100 warmups and 1,000 timed calls; fabricated inputs, not recognition outcomes):
+Synthetic CPU software timings from `python benchmarks/latency.py` (Windows 11, Ryzen 5 CPU, Python 3.14.4, PyTorch 2.15.0+cpu, MyoE 0.2.0, one CPU thread, 100 warmups and 1,000 timed calls; fabricated inputs, not recognition outcomes):
 
-| Mode | Updates | Personalization time | Single-window preproc + inference (median / p95) | Archive size |
-|---|---:|---:|---:|---:|
-| `standard` | 2,000 | 21.83 s | 0.759 / 1.053 ms | 43,084 bytes |
-| `fast` | 1,000 | 9.53 s (`2.29×` faster) | 0.755 / 1.012 ms | 43,093 bytes |
+| Mode | Updates | Personalization time | Single-window preproc + inference (median / p95) | Causal `update_window` (median / p95) | Causal EMA+dwell+abstention overhead (median / p95) | Archive size |
+|---|---:|---:|---:|---:|---:|---:|
+| `standard` | 2,000 | 25.17 s | 0.762 / 1.839 ms | 0.232 / 0.304 ms | 0.018 / 0.018 ms | 43,084 bytes |
+| `fast` | 1,000 | 10.58 s (`2.38×` faster) | 0.763 / 1.728 ms | 0.232 / 0.370 ms | 0.018 / 0.018 ms | 43,093 bytes |
+
+`assess_recording_quality` over a full 5-second, 16-channel synthetic recording measured **2.620 ms median / 4.234 ms p95**.
+
+## Exploratory Session 1 causal smoothing, abstention & quality diagnostics
+
+- **Causal logit EMA (`alpha=0.5`)**: +0.027 (1-shot) / +0.029 (3-shot) macro-F1; flip rate reduced 20.8%→11.3% (1-shot) and 16.6%→8.8% (3-shot); 100 ms median (500–600 ms P90) algorithmic step-response lag on synthetic A→B concatenations (not natural physiological transition validation).
+- **Confidence abstention (`max_prob >= 0.45`)**: 80.0% global / 49.2% min-class coverage at 73.7% selective accuracy (1-shot) and 87.4% / 64.5% coverage at 81.0% selective accuracy (3-shot) for `standard` (similar for `fast`).
+- **Signal quality diagnostics**: 0.00% clean false-positive rate on 2,800 GRABMyo Session 1 recordings; detects 100% 1-ch/2-ch dropout, 98.8% 10× spike, and 88.4%/92.8% rail clipping on fault injections. Strictly advisory (no silent channel dropping or imputation).

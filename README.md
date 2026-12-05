@@ -37,7 +37,17 @@ On Linux, activate with `source .venv/bin/activate` before running the same pip 
 
 ```python
 import numpy as np
-from myoe import load_pretrained, preprocess, personalize, predict_recording, save_model, load_model
+from myoe import (
+    ContinuousPredictor,
+    assess_calibration_quality,
+    assess_recording_quality,
+    load_model,
+    load_pretrained,
+    personalize,
+    predict_recording,
+    preprocess,
+    save_model,
+)
 
 source = load_pretrained()
 # One 5-second, 2048 Hz recording per gesture, with channels F1–F16
@@ -46,9 +56,12 @@ recordings = np.load("calibration.npy", allow_pickle=False)  # (16, 10240, 16)
 windows = np.concatenate([preprocess(recording) for recording in recordings])
 labels = np.repeat(np.arange(1, 17), 39)
 model = personalize(source, windows, labels, mode="standard", seed=2101)  # or mode="fast"
+cal_report = assess_calibration_quality(recordings, np.arange(1, 17), model=model)
 query = np.load("query.npy", allow_pickle=False)             # (10240, 16)
-prediction = predict_recording(model, query)
-print(prediction["labels"], prediction["probabilities"])
+rec_report = assess_recording_quality(query)                 # strictly diagnostic
+prediction = predict_recording(model, query)                 # stateless v0.1.0 API
+causal = ContinuousPredictor(model, smoothing_alpha=0.5, min_confidence=0.45).predict_recording(query)
+print(prediction["labels"], causal.coverage, rec_report.status, cal_report.status)
 save_model(model, "personalized.npz")
 restored = load_model("personalized.npz")
 ```
@@ -63,8 +76,8 @@ An earlier CPU test of E reported a 0.481 ms median for preprocessing and infere
 
 On the same Ryzen 5 development laptop, the packaged E-18 implementation took a median 0.849 ms for one synthetic window including preprocessing and probability inference. One single-threaded synthetic calibration run took 19.03 seconds for the full 2,000 updates and final-head fit. The personalized NPZ contained 9,008 parameters and occupied 42,800 bytes. These are software measurements on fabricated inputs, not recognition results. See [release verification](docs/release-verification.md) for p95 and measurement details.
 
-An exploratory GRABMyo Session 1 benchmark of `mode="fast"` (`truncated_1000`, 1,000 updates on the same 2,000-step cosine schedule) against `mode="standard"` recommends `fast` primarily for 1-shot/interactive calibration (all-seeds mean macro-F1 delta `-0.0019`, `0/25` participants `< -0.01`, ~1.72×–1.93× faster), while keeping `standard` as the default for multi-repetition calibration (3-shot all-seeds mean delta `-0.0059`, `7/25` `< -0.01`). On the Ryzen 5 development laptop (Python 3.14.4, PyTorch 2.15.0+cpu, one CPU thread, synthetic inputs), `benchmarks/latency.py` measured `21.83 s` for `standard` vs. `9.53 s` for `fast` (`2.29×` speedup), `0.759 ms` vs. `0.755 ms` median single-window preprocessing+inference, and `43,084` vs. `43,093` bytes with persisted schedule metadata. These synthetic timings are software measurements, not recognition outcomes. See [model card](docs/model-card.md) and [benchmark record](docs/benchmarks.md).
+An exploratory GRABMyo Session 1 benchmark of `mode="fast"` (`truncated_1000`, 1,000 updates on the same 2,000-step cosine schedule) against `mode="standard"` recommends `fast` primarily for 1-shot/interactive calibration (all-seeds mean macro-F1 delta `-0.0019`, `0/25` participants `< -0.01`, ~1.72×–1.93× faster), while keeping `standard` as the default for multi-repetition calibration (3-shot all-seeds mean delta `-0.0059`, `7/25` `< -0.01`). In the same exploratory Session 1 study, causal logit EMA (`alpha=0.5`) improved macro-F1 by +0.027 (1-shot) / +0.029 (3-shot) and cut flip rate from 20.8%→11.3% (1-shot) and 16.6%→8.8% (3-shot), with 100 ms median (500–600 ms P90) algorithmic step-response lag on synthetic A→B concatenations (not physiological transition validation); `max_prob >= 0.45` abstention yielded 80.0% global / 49.2% min-class coverage at 73.7% selective accuracy (1-shot) and 87.4% / 64.5% at 81.0% (3-shot). Signal quality diagnostics (`assess_recording_quality`, `assess_calibration_quality`) are strictly advisory and achieved 0.00% clean false-positive rate across 2,800 GRABMyo Session 1 recordings. On the Ryzen 5 development laptop (Python 3.14.4, PyTorch 2.15.0+cpu, one CPU thread, synthetic inputs), `benchmarks/latency.py` measured `25.17 s` for `standard` vs. `10.58 s` for `fast` (`2.38×` speedup), `0.018 ms` median causal post-processing overhead (`0.232 ms` end-to-end `update_window`), `2.62 ms` median `assess_recording_quality`, and `43,084` vs. `43,093` bytes with persisted schedule metadata. These synthetic timings are software measurements, not recognition outcomes. See [model card](docs/model-card.md) and [benchmark record](docs/benchmarks.md).
 
 ## Project status
 
-The MyoE repository is public. The v0.1.0 source was verified on Windows and Linux in GitHub Actions. The packaged GitHub release is being prepared. See [release notes](docs/release-notes-v0.1.0.md), [attribution](NOTICE.md), and the [release verification record](docs/release-verification.md).
+MyoE `v0.2.0` builds on the verified `v0.1.0` core while preserving bit-for-bit `v0.1.0` default behavior. See [CHANGELOG.md](CHANGELOG.md), [attribution](NOTICE.md), and the [release verification record](docs/release-verification.md).

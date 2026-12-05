@@ -21,6 +21,12 @@ An exploratory GRABMyo Session 1 evaluation of optional `mode="fast"` (`truncate
 
 These exploratory Session 1 comparisons are distinct from synthetic CPU software timings and do not establish performance on a newly recruited population or live prosthetic control.
 
+Exploratory GRABMyo Session 1 evaluations of v0.2.0 post-processing and diagnostics:
+
+- **Causal logit EMA (`alpha=0.5`)**: +0.027 (1-shot) / +0.029 (3-shot) macro-F1 and flip-rate reduction from 20.8%→11.3% (1-shot) and 16.6%→8.8% (3-shot), with 100 ms median (500–600 ms P90) *algorithmic* step-response lag on synthetic A→B concatenations. Synthetic concatenation lag is not natural physiological transition validation.
+- **Confidence abstention (`max_prob >= 0.45`)**: 80.0% global / 49.2% min-class coverage at 73.7% selective accuracy (1-shot) and 87.4% / 64.5% coverage at 81.0% selective accuracy (3-shot) for `standard` (similar for `fast`). Softmax confidence remains a heuristic score, not calibrated clinical probability.
+- **Signal & calibration quality diagnostics**: calibrated on 2,800 GRABMyo Session 1 recordings with 0.00% clean false-positive rate (detecting 100% 1-ch/2-ch dropout, 98.8% 10× spike, and 88.4%/92.8% rail clipping on synthetic fault injections). Checks are strictly diagnostic and do not modify signals or fallback automatically.
+
 ## Limits
 
 The data came from healthy volunteers with 16 forearm channels and fixed gesture and repetition protocols. Overlapping calibration windows are not independent recordings. Individual performance varied. A softmax score is a model output, not established probability calibration or clinical certainty. The model and replay have not been evaluated in a clinical setting, with prosthetic devices, or as a live control loop. A separately frozen evaluation on genuinely new participants would support stronger independent-population claims.

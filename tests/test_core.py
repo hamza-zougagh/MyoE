@@ -15,6 +15,10 @@ def support():
     return x, np.repeat(np.arange(1, 17, dtype=np.int64), 39)
 
 
+def test_version_exposed():
+    assert myoe.__version__ == "0.2.0"
+
+
 def test_preprocess_shape_zero_and_input_validation():
     assert np.array_equal(myoe.preprocess(np.zeros((10240, 16))), np.zeros((39,16,20), np.float32))
     with pytest.raises(ValueError): myoe.preprocess(np.zeros((100,16)))

@@ -7,7 +7,17 @@ import pandas as pd
 import streamlit as st
 
 from demo.data import FS, confusion_matrix, labels_for_windows, load_archive, synthetic_calibration, synthetic_recording
-from myoe import fit_head, load_model, load_pretrained, personalize, predict_recording, preprocess
+from myoe import (
+    ContinuousPredictor,
+    assess_calibration_quality,
+    assess_recording_quality,
+    fit_head,
+    load_model,
+    load_pretrained,
+    personalize,
+    predict_recording,
+    preprocess,
+)
 
 st.set_page_config(page_title='MyoE | Recorded signal lab', page_icon='〰️', layout='wide')
 st.markdown('''<style>
@@ -140,6 +150,48 @@ if recording is None:
     st.info('Select a synthetic example or upload a recording to view its waveform.')
     st.stop()
 
+rec_quality = assess_recording_quality(recording)
+cal_quality = (
+    assess_calibration_quality(calibration, calibration_labels, model=st.session_state.get('personalized'))
+    if calibration is not None and calibration_labels is not None
+    else None
+)
+overall_status = 'error' if (rec_quality.status == 'error' or (cal_quality and cal_quality.status == 'error')) else (
+    'warning' if (rec_quality.status == 'warning' or (cal_quality and cal_quality.status == 'warning')) else 'ok'
+)
+status_badges = {'ok': '🟢 OK', 'warning': '🟡 WARNING', 'error': '🔴 ERROR'}
+with st.expander(f'Signal & Calibration Quality Diagnostics · {status_badges[overall_status]}', expanded=(overall_status != 'ok')):
+    st.caption('Diagnostic only — these advisory checks do not drop channels, impute samples, or alter model inputs or predictions.')
+    q_col1, q_col2 = st.columns(2)
+    with q_col1:
+        st.markdown(f'**Recording status:** {status_badges[rec_quality.status]}')
+        if rec_quality.flagged_channels:
+            st.write('Flagged channels: ' + ', '.join(f'F{c}' for c in rec_quality.flagged_channels))
+        if rec_quality.issues:
+            for issue in rec_quality.issues:
+                prefix = 'Error' if issue.severity == 'error' else 'Warning'
+                st.write(f'- **{prefix}** (`{issue.code}`): {issue.message}')
+        else:
+            st.write('All 16 channels passed recording quality checks.')
+    with q_col2:
+        if cal_quality is not None:
+            st.markdown(f'**Calibration status:** {status_badges[cal_quality.status]}')
+            if cal_quality.mean_cosine_margin is not None:
+                st.write(
+                    f'Adapted-embedding cosine margin: **{cal_quality.mean_cosine_margin:.3f}** '
+                    f'(advisory threshold `{cal_quality.separability_threshold:.2f}`)'
+                )
+            if cal_quality.issues:
+                for issue in cal_quality.issues[:10]:
+                    prefix = 'Error' if issue.severity == 'error' else 'Warning'
+                    st.write(f'- **{prefix}** (`{issue.code}`): {issue.message}')
+                if len(cal_quality.issues) > 10:
+                    st.caption(f'... and {len(cal_quality.issues) - 10} more calibration issue(s).')
+            else:
+                st.write('Calibration recordings and class coverage passed all checks.')
+        else:
+            st.write('Upload or select calibration recordings to inspect calibration quality.')
+
 selection = st.multiselect('Channels', list(range(1, 17)), default=[1, 2, 3, 4], format_func=lambda c: f'F{c}')
 if selection:
     indices = np.arange(0, len(recording), 8)
@@ -152,30 +204,75 @@ if model is None:
     st.info('Personalize or import a model to view gesture predictions.')
     st.stop()
 
+st.subheader('Causal temporal playback')
+tc1, tc2, tc3 = st.columns(3)
+with tc1:
+    use_ema = st.checkbox('Enable causal logit EMA', value=True)
+    ema_alpha = st.slider('EMA alpha', 0.1, 1.0, 0.5, 0.05, disabled=not use_ema)
+with tc2:
+    min_conf = st.slider('Confidence abstention (max_prob)', 0.0, 0.95, 0.45, 0.05,
+                         help='Set to 0.0 to disable abstention.')
+with tc3:
+    dwell_choice = st.radio('Minimum dwell (windows)', [1, 2], index=0, horizontal=True)
+st.caption('Causal logit EMA and confidence abstention operate strictly on current and past windows (resets at recording start).')
+
 try:
     start = time.perf_counter()
     result = predict_recording(model, recording)
     elapsed = (time.perf_counter() - start) * 1000
     labels = np.asarray(result['labels'])
     probabilities = np.asarray(result['probabilities'])
+    predictor = ContinuousPredictor(
+        model,
+        smoothing_alpha=ema_alpha if use_ema else None,
+        min_confidence=min_conf if min_conf > 0.0 else None,
+        min_dwell=dwell_choice,
+    )
+    temporal = predictor.predict_recording(recording, reset=True)
     before = predict_recording(st.session_state.baseline, recording) if 'baseline' in st.session_state else None
 except Exception as exc:
     st.error(f'Prediction failed: {exc}')
     st.stop()
 
 st.caption(f'Elapsed preprocessing and inference for 39 windows: {elapsed:.1f} ms ({elapsed / 39:.2f} ms/window). This live measurement includes Python overhead and is not a batch-one benchmark.')
+t_metrics = st.columns(4)
+t_metrics[0].metric('Coverage', f'{temporal.coverage:.1%}')
+t_metrics[1].metric('Abstained windows', f'{int(temporal.abstained.sum())} / {len(temporal.steps)}')
+t_metrics[2].metric('Flip rate (causal)', f'{temporal.flip_rate:.1%}', delta=f'{(temporal.flip_rate - temporal.raw_flip_rate) * 100:+.1f} pp vs raw', delta_color='inverse')
+t_metrics[3].metric('Majority gesture', f'{temporal.majority_label:02d}' if temporal.majority_label is not None else 'Abstained')
+
 index = st.slider('Replay position', 0, 38, 0, format='Window %d')
+step = temporal.steps[index]
 cols = st.columns(3)
-cols[0].metric('Gesture', f'{labels[index]:02d}')
-cols[1].metric('Model confidence', f'{probabilities[index].max():.1%}')
+cols[0].metric('Gesture (causal)', 'Abstained' if step.abstained else f'{step.predicted_label:02d}')
+cols[1].metric('Model confidence', f'{step.confidence:.1%}')
 cols[2].metric('Recording time', f'{.5 + index * .1:.1f}–{.7 + index * .1:.1f} s')
-prob_frame = pd.DataFrame({'Gesture': [f'{x:02d}' for x in range(1, 17)], 'Probability': probabilities[index]}).set_index('Gesture')
+prob_frame = pd.DataFrame({'Gesture': [f'{x:02d}' for x in range(1, 17)], 'Probability': step.probabilities}).set_index('Gesture')
 st.bar_chart(prob_frame, height=220)
-st.line_chart(pd.DataFrame({'Personalized': labels}, index=np.round(.6 + np.arange(39) * .1, 1)), height=160)
+
+times = np.round(.6 + np.arange(39) * .1, 1)
+trace_frame = pd.DataFrame({
+    'Raw': temporal.raw_labels.astype(float),
+    'Causal (emitted)': [float(lbl) if lbl is not None else np.nan for lbl in temporal.predicted_labels],
+}, index=times)
+trace_frame.index.name = 'Time (s)'
+st.line_chart(trace_frame, height=180)
+if temporal.abstained.any():
+    abstained_times = [f'{.5 + i * .1:.1f}s' for i, flag in enumerate(temporal.abstained) if flag]
+    st.caption('Abstained windows (omitted from Causal trace): ' + ', '.join(abstained_times))
+
+conf_frame = pd.DataFrame({
+    'Confidence (max_prob)': temporal.confidences,
+    'Abstention threshold': np.full(39, min_conf, dtype=float),
+}, index=times)
+conf_frame.index.name = 'Time (s)'
+st.line_chart(conf_frame, height=160)
+
 if st.button('Play recorded predictions'):
     placeholder = st.empty()
-    for i in range(39):
-        placeholder.markdown(f'**{.5 + i * .1:.1f}–{.7 + i * .1:.1f} s** · Gesture **{labels[i]:02d}** · confidence **{probabilities[i].max():.1%}**')
+    for i, s in enumerate(temporal.steps):
+        label_str = 'Abstained' if s.abstained else f'Gesture **{s.predicted_label:02d}**'
+        placeholder.markdown(f'**{.5 + i * .1:.1f}–{.7 + i * .1:.1f} s** · {label_str} · confidence **{s.confidence:.1%}** (raw {s.raw_label:02d})')
         time.sleep(.1)
 
 if before is not None:

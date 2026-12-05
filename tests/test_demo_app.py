@@ -15,3 +15,4 @@ def test_synthetic_demo_renders_without_exception():
     assert len(mode_radios) == 1
     assert mode_radios[0].value == 'Standard (default)'
     assert 'Fast (~1.7-1.9x faster)' in mode_radios[0].options
+    assert any('Quality Diagnostics' in exp.label for exp in app.expander)
