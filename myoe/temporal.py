@@ -6,9 +6,8 @@ import math
 from typing import Any
 
 import numpy as np
-import torch
 
-from .core import MyoEModel, _features, preprocess
+from .numpy_runtime import NumPyMyoEModel, preprocess_recording_numpy
 
 
 @dataclass(frozen=True)
@@ -104,18 +103,22 @@ class ContinuousPredictor:
 
     def __init__(
         self,
-        model: MyoEModel,
+        model,
         *,
         smoothing_alpha: float | None = 0.5,
         min_confidence: float | None = 0.45,
         min_dwell: int = 1,
         config: TemporalConfig | None = None,
     ):
-        if not isinstance(model, MyoEModel):
-            raise TypeError("Expected a MyoEModel")
+        is_numpy = isinstance(model, NumPyMyoEModel)
+        if not is_numpy:
+            from .core import MyoEModel
+            if not isinstance(model, MyoEModel):
+                raise TypeError("Expected a MyoEModel or NumPyMyoEModel")
         if model.weights is None or model.bias is None:
             raise ValueError("Fit a calibration head or personalize before prediction")
         self.model = model
+        self._is_numpy = is_numpy
         self.config = config if config is not None else TemporalConfig(
             smoothing_alpha=smoothing_alpha,
             min_confidence=min_confidence,
@@ -144,6 +147,9 @@ class ContinuousPredictor:
             x = np.ascontiguousarray(arr, dtype=np.float32)
             if not np.isfinite(x).all():
                 raise ValueError("Expected finite window features with shape (16, 20)")
+            if self._is_numpy:
+                return self.model.logits_from_windows(x)[0]
+            import torch
             with torch.inference_mode():
                 feat = self.model.encoder(torch.from_numpy(x[None])).numpy()[0].astype(np.float64)
             return feat @ self._weights_t + self._bias
@@ -219,8 +225,12 @@ class ContinuousPredictor:
         """Run causal prediction over all 39 windows of a 5-second recording."""
         if reset:
             self.reset()
-        windows = preprocess(recording, sample_rate=sample_rate)
-        logits_batch = _features(self.model.encoder, windows) @ self._weights_t + self._bias
+        windows = preprocess_recording_numpy(recording, sample_rate=sample_rate)
+        if self._is_numpy:
+            logits_batch = self.model.logits_from_windows(windows)
+        else:
+            from .core import _features
+            logits_batch = _features(self.model.encoder, windows) @ self._weights_t + self._bias
         steps = [self._step_from_logits(logits_batch[i]) for i in range(len(logits_batch))]
 
         predicted_labels = [step.predicted_label for step in steps]

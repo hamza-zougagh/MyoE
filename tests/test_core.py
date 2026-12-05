@@ -204,6 +204,24 @@ def test_invalid_personalization_mode_raises(bad_mode):
         myoe.personalize(model, x, y, mode=bad_mode)
 
 
+def test_personalize_num_threads_equivalence_and_validation():
+    model = myoe.load_pretrained()
+    x, y = support()
+    m1 = myoe.personalize(model, x, y, mode="fast", participant=17, draw=1, num_threads=1)
+    m2 = myoe.personalize(model, x, y, mode="fast", participant=17, draw=1, num_threads=2)
+    max_enc = max(
+        float((a - b).abs().max())
+        for a, b in zip(m1.encoder.state_dict().values(), m2.encoder.state_dict().values())
+    )
+    assert max_enc <= 1e-5
+    assert float(np.max(np.abs(m1.weights - m2.weights))) <= 1e-5
+    p1 = myoe.predict_windows(m1, x[:32])["probabilities"]
+    p2 = myoe.predict_windows(m2, x[:32])["probabilities"]
+    assert float(np.max(np.abs(p1 - p2))) <= 1e-5
+    with pytest.raises(ValueError, match="num_threads"):
+        myoe.personalize(model, x, y, mode="fast", num_threads=0)
+
+
 def test_malformed_metadata_in_archive_rejected():
     model = myoe.load_pretrained()
     x, y = support()

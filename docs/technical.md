@@ -27,3 +27,9 @@ The source recordings used a specific electrode montage from healthy adult volun
 - **Errors** (`status="error"`): non-finite samples (`NaN`/`Inf`), dropout/dead channel (`RMS < 0.002 mV`), severe low amplitude (`rel_rms < 0.10`), severe spike/high-impedance anomaly (`rel_rms > 6.0`), and flatlined/detached electrode (`flatline_frac > 0.25` with `|dx| <= 1e-6 mV`).
 - **Warnings** (`status="warning"`): rail clipping/saturation (`clip_plateau_frac > 0.05` within `1e-4` relative of repeated rail extremes) and elevated DC offset (`|mean|/RMS > 0.05`).
 - **Calibration checks**: checks all recordings, gesture coverage/class balance, and (when a `MyoEModel` is supplied) advisory adapted-embedding mean cosine separability margin (`< 0.20` for 1-shot; `< 0.12` for multi-shot).
+
+## Zero-PyTorch pure-NumPy runtime (`myoe.numpy_runtime`) & chunk streaming (`myoe.streaming`)
+
+- `load_numpy_model` loads any schema-validated v0.1.0 or v0.2.0 `.npz` archive into a `NumPyMyoEModel` using only the Python standard library and NumPy (zero PyTorch imports). It reproduces the exact `Encoder` forward pass (`Conv1d(16→32→64, k=3, p=1)`, `GroupNorm(8, eps=1e-5)`, `ReLU`, temporal mean, zero-safe L2 norm) and `float64` affine head within `<= 1e-5` of PyTorch.
+- `StreamingSession` wraps a `NumPyMyoEModel` (default backend) or `MyoEModel` with `ContinuousPredictor` and a bounded 2,048-sample ring buffer. `.push_samples(chunk)` accepts arbitrary `(16, n_samples)` chunks, extracts exact `Fraction`-timed 200 ms windows every 100 ms hop matching `preprocess`, and emits chunk-size-invariant `StepPrediction` outputs. `.reset()` clears both ring-buffer and temporal state. `StreamingSession` is a software streaming pipeline and is not connected to physical sEMG hardware.
+- `personalize` accepts an optional `num_threads: int = 1` argument (default `1` for single-thread safety; `num_threads=2` is opt-in and verified bit-for-bit equivalent on CPU).

@@ -339,11 +339,33 @@ def _stream_seed(seed, participant, draw):
     return int.from_bytes(hashlib.sha256(key.encode("ascii")).digest()[:8], "big")
 
 
+def _sample_batch_indices(y, total_steps, seed, participant, draw):
+    """Pre-generate the exact seeded (total_steps, 128) calibration batch index matrix."""
+    rng = np.random.default_rng(_stream_seed(seed, participant, draw))
+    rng_integers = rng.integers
+    pools = [np.flatnonzero(y == gesture) for gesture in range(1, 17)]
+    pool_lens = [len(pool) for pool in pools]
+    indices = np.empty((total_steps, 128), dtype=np.int64)
+    for step_idx in range(total_steps):
+        row = indices[step_idx]
+        for b in range(128):
+            gesture_idx = int(rng_integers(1, 17)) - 1
+            row[b] = pools[gesture_idx][int(rng_integers(pool_lens[gesture_idx]))]
+    return torch.from_numpy(indices)
+
+
+def _all_finite_tensors(tensors):
+    """Check finiteness across a parameter/gradient sequence via a single fused L_inf norm."""
+    return bool(torch.isfinite(torch.stack(torch._foreach_norm(tensors, ord=float("inf")))).all())
+
+
 def personalize(model, windows, labels, mode: Literal["standard", "fast"] = "standard", *,
-                seed=2101, participant=1, draw=1, progress=None):
+                seed=2101, participant=1, draw=1, progress=None, num_threads: int = 1):
     """Run full-encoder updates ('standard': 2,000; 'fast': 1,000) and refit a head."""
     if not isinstance(mode, str) or mode not in PERSONALIZATION_CONFIGS:
         raise ValueError(f"Unknown personalization mode {mode!r}; expected 'standard' or 'fast'")
+    if isinstance(num_threads, bool) or not isinstance(num_threads, int) or num_threads < 1:
+        raise ValueError("num_threads must be a positive integer")
     config = PERSONALIZATION_CONFIGS[mode]
     total_steps = config["adaptation_steps"]
     x, y = _calibration(windows, labels)
@@ -358,37 +380,41 @@ def personalize(model, windows, labels, mode: Literal["standard", "fast"] = "sta
         head = nn.Linear(64, 16)
     with torch.no_grad():
         head.weight.zero_(); head.bias.zero_()
-    optimizer = torch.optim.Adam(list(encoder.parameters()) + list(head.parameters()), lr=.001,
-                                 betas=(.9, .999), eps=1e-8, weight_decay=0)
-    rng = np.random.default_rng(_stream_seed(seed, participant, draw))
-    pools = {gesture: np.flatnonzero(y == gesture) for gesture in range(1, 17)}
-    with threadpool_limits(limits=1):
-        for step in range(1, total_steps + 1):
-            selected = []
-            for _ in range(128):
-                rng.integers(1)  # person, including singleton draw
-                gesture = int(rng.integers(1, 17))
-                rng.integers(1)  # one calibration trial per gesture
-                pool = pools[gesture]
-                selected.append(int(pool[rng.integers(len(pool))]))
-            for group in optimizer.param_groups:
-                group["lr"] = _learning_rate(step)
-            optimizer.zero_grad(set_to_none=True)
-            logits = head(encoder(torch.from_numpy(x[selected].copy())))
-            loss = (torch.nn.functional.cross_entropy(logits, torch.from_numpy(y[selected].copy() - 1))
-                    + .0001 / 2 * sum(torch.sum(p*p) for p in encoder.parameters())
-                    + .001 / 2 * sum(torch.sum(p*p) for p in head.parameters()))
-            if not torch.isfinite(loss):
-                raise RuntimeError("Nonfinite training loss")
-            loss.backward()
-            parameters = list(encoder.parameters()) + list(head.parameters())
-            if any(p.grad is None or not torch.isfinite(p.grad).all() for p in parameters):
-                raise RuntimeError("Nonfinite training gradient")
-            optimizer.step()
-            if any(not torch.isfinite(p).all() for p in parameters):
-                raise RuntimeError("Nonfinite training update")
-            if progress is not None:
-                progress(step, total_steps)
+    enc_params = tuple(encoder.parameters())
+    head_params = tuple(head.parameters())
+    all_params = enc_params + head_params
+    optimizer = torch.optim.Adam(all_params, lr=.001, betas=(.9, .999), eps=1e-8, weight_decay=0, foreach=True)
+    param_group = optimizer.param_groups[0]
+    x_tensor = torch.from_numpy(x)
+    y_tensor = torch.from_numpy(y - 1)
+    batch_indices = _sample_batch_indices(y, total_steps, seed, participant, draw)
+    prev_threads = torch.get_num_threads()
+    try:
+        if prev_threads != num_threads:
+            torch.set_num_threads(num_threads)
+        with threadpool_limits(limits=num_threads):
+            for step in range(1, total_steps + 1):
+                selected = batch_indices[step - 1]
+                param_group["lr"] = _learning_rate(step)
+                optimizer.zero_grad(set_to_none=True)
+                logits = head(encoder(x_tensor.index_select(0, selected)))
+                loss = (torch.nn.functional.cross_entropy(logits, y_tensor.index_select(0, selected))
+                        + .0001 / 2 * sum(torch.sum(p * p) for p in enc_params)
+                        + .001 / 2 * sum(torch.sum(p * p) for p in head_params))
+                if not torch.isfinite(loss):
+                    raise RuntimeError("Nonfinite training loss")
+                loss.backward()
+                grads = [p.grad for p in all_params]
+                if any(g is None for g in grads) or not _all_finite_tensors(grads):
+                    raise RuntimeError("Nonfinite training gradient")
+                optimizer.step()
+                if not _all_finite_tensors(all_params):
+                    raise RuntimeError("Nonfinite training update")
+                if progress is not None:
+                    progress(step, total_steps)
+    finally:
+        if torch.get_num_threads() != prev_threads:
+            torch.set_num_threads(prev_threads)
     fitted = fit_head(MyoEModel(encoder), x, y)
     fitted.metadata = dict(config)
     return fitted

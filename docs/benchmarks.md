@@ -44,14 +44,15 @@ Exploratory GRABMyo Session 1 evaluation (`truncated_1000`, 1,000 updates on the
 - **1-shot calibration (recommended for Fast mode)**: all-seeds mean macro-F1 delta `-0.0019` (`0/25` `< -0.01`, worst `-0.0069`); seed-2101 all-draws mean delta `-0.0023` (`1/25` `< -0.01`); 100% stable; ~1.72×–1.93× faster.
 - **3-shot calibration (optional/caveated)**: all-seeds mean macro-F1 delta `-0.0059` (`7/25` `< -0.01`, worst `-0.0142`; seed-2101 `4/25` `< -0.01`, worst `-0.0186`). `Standard` (`T=2000`) remains the default for multi-repetition calibration.
 
-Synthetic CPU software timings from `python benchmarks/latency.py` (Windows 11, Ryzen 5 CPU, Python 3.14.4, PyTorch 2.15.0+cpu, MyoE 0.2.0, one CPU thread, 100 warmups and 1,000 timed calls; fabricated inputs, not recognition outcomes):
+Synthetic CPU software timings from `python benchmarks/latency.py` (Windows 11, Ryzen 5 CPU, Python 3.14.4, PyTorch 2.15.0+cpu, MyoE 0.2.0, one CPU thread + opt-in 2-thread personalization check, 100 warmups and 1,000 timed calls; fabricated inputs, not recognition outcomes):
 
-| Mode | Updates | Personalization time | Single-window preproc + inference (median / p95) | Causal `update_window` (median / p95) | Causal EMA+dwell+abstention overhead (median / p95) | Archive size |
+| Mode | Updates | Personalization (1t / 2t) | Single-window preproc + inference: Torch vs. NumPy (median / p95) | Causal `update_window` (median / p95) | Causal EMA+dwell+abstention overhead (median / p95) | Archive size |
 |---|---:|---:|---:|---:|---:|---:|
-| `standard` | 2,000 | 25.17 s | 0.762 / 1.839 ms | 0.232 / 0.304 ms | 0.018 / 0.018 ms | 43,084 bytes |
-| `fast` | 1,000 | 10.58 s (`2.38×` faster) | 0.763 / 1.728 ms | 0.232 / 0.370 ms | 0.018 / 0.018 ms | 43,093 bytes |
+| `standard` | 2,000 | 18.25 s / 12.99 s | 0.758 / 0.914 ms vs. **0.454 / 0.476 ms** | 0.232 / 0.261 ms | 0.018 / 0.018 ms | 43,084 bytes |
+| `fast` | 1,000 | 8.28 s / 6.32 s | 0.761 / 0.855 ms vs. **0.454 / 0.470 ms** | 0.230 / 0.248 ms | 0.018 / 0.018 ms | 43,093 bytes |
 
-`assess_recording_quality` over a full 5-second, 16-channel synthetic recording measured **2.620 ms median / 4.234 ms p95**.
+- `assess_recording_quality` over a full 5-second, 16-channel synthetic recording measured **2.469 ms median / 2.536 ms p95**.
+- `StreamingSession.push_samples` with 32-sample chunks (15.62 ms hardware-packet equivalent at 2,048 Hz) over a 4-second stream (39 hops, pure-NumPy backend) measured **49.85 ms median / 51.01 ms p95** total (**1.278 ms/hop**, **80.2× real-time**; software streaming only, not connected to physical sEMG hardware).
 
 ## Exploratory Session 1 causal smoothing, abstention & quality diagnostics
 

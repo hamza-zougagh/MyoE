@@ -39,9 +39,11 @@ On Linux, activate with `source .venv/bin/activate` before running the same pip 
 import numpy as np
 from myoe import (
     ContinuousPredictor,
+    StreamingSession,
     assess_calibration_quality,
     assess_recording_quality,
     load_model,
+    load_numpy_model,
     load_pretrained,
     personalize,
     predict_recording,
@@ -64,6 +66,11 @@ causal = ContinuousPredictor(model, smoothing_alpha=0.5, min_confidence=0.45).pr
 print(prediction["labels"], causal.coverage, rec_report.status, cal_report.status)
 save_model(model, "personalized.npz")
 restored = load_model("personalized.npz")
+
+# Zero-PyTorch pure-NumPy inference & software chunk streaming (no hardware connection)
+np_model = load_numpy_model("personalized.npz")
+session = StreamingSession(np_model, smoothing_alpha=0.5, min_confidence=0.45)
+steps = session.push_samples(query[1024:9216].T)             # arbitrary (16, n_samples) chunks
 ```
 
 Preprocessing crops each recording to `[0.5, 4.5)` seconds, forms 200 ms windows at 100 ms strides, and computes 20 RMS bins per channel. Each recording yields 39 windows. Recordings must match the sampling rate, units and channel order described in [technical details](docs/technical.md).
