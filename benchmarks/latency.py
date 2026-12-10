@@ -31,12 +31,9 @@ def benchmark_mode(source, signal, x, y, mode):
 
     def single_window():
         edges = [int(2048 * (Fraction(1, 2) + Fraction(j, 100)) + Fraction(1, 2)) for j in range(21)]
-        energy = np.stack([np.sqrt(np.mean(signal[a:b] ** 2, axis=0, dtype=np.float64))
-                           for a, b in zip(edges[:-1], edges[1:])], axis=1)
-        q = np.sqrt(np.mean(energy ** 2, dtype=np.float64))
-        return (np.log1p(energy / q) if q > 0 else np.zeros_like(energy)).astype(np.float32)
+        return myoe.preprocess_window_numpy(signal, edges, feature_set=model.feature_set)
 
-    assert np.array_equal(single_window(), myoe.preprocess(signal)[0])
+    assert np.array_equal(single_window(), myoe.preprocess(signal, feature_set=model.feature_set)[0])
 
     def window_and_predict():
         return myoe.predict_windows(model, single_window()[None])

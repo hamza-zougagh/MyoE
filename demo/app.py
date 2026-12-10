@@ -57,7 +57,9 @@ with st.sidebar:
             st.session_state.pop('baseline', None)
             st.session_state.pop('personalization_seconds', None)
             mode_label = loaded.personalization_mode or 'unknown'
-            st.success(f'Personalized model loaded (mode: {mode_label}).')
+            fs_label = loaded.feature_set
+            legacy_tag = ' · legacy' if fs_label == 'rms16' else ''
+            st.success(f'Personalized model loaded (mode: {mode_label}, features: {fs_label}{legacy_tag}).')
         except Exception as exc:
             st.error(f'Unable to load model: {exc}')
     if 'personalized' in st.session_state:
@@ -139,7 +141,12 @@ with status_col:
     if current_model is not None and current_model.personalization_mode is not None:
         steps = current_model.metadata.get('adaptation_steps') if current_model.metadata else None
         step_note = f' ({steps:,} updates)' if steps else ''
+        n_params = sum(v.numel() for v in current_model.encoder.parameters()) + 1040
+        legacy_note = ' · legacy' if current_model.feature_set == 'rms16' else ''
         st.caption(f'Personalization mode: **{current_model.personalization_mode}**{step_note}')
+        st.caption(f'Features: **{current_model.feature_set}** ({current_model.in_channels} ch{legacy_note}) · {n_params:,} params')
+    elif source is not None:
+        st.caption(f'Source encoder: **{source.feature_set}** ({source.in_channels} ch · 9,504 encoder / 10,544 total params)')
     if 'personalization_seconds' in st.session_state:
         st.caption(f"Adaptation time {st.session_state.personalization_seconds:.1f} s · CPU")
     st.caption('The before view uses a calibration-fitted head on the frozen source encoder.')

@@ -7,7 +7,7 @@ from myoe import ContinuousPredictor, TemporalConfig
 
 def _fitted_model():
     rng = np.random.default_rng(7)
-    x = np.abs(rng.normal(size=(16 * 39, 16, 20))).astype(np.float32)
+    x = np.abs(rng.normal(size=(16 * 39, 32, 20))).astype(np.float32)
     y = np.repeat(np.arange(1, 17, dtype=np.int64), 39)
     return myoe.fit_head(myoe.load_pretrained(), x, y), x
 
@@ -42,7 +42,7 @@ def test_causal_invariance_and_reset_determinism():
     model, x = _fitted_model()
     prefix = x[:12]
     future_a = x[12:24]
-    future_b = np.abs(np.random.default_rng(999).normal(size=(12, 16, 20))).astype(np.float32)
+    future_b = np.abs(np.random.default_rng(999).normal(size=(12, 32, 20))).astype(np.float32)
 
     p1 = ContinuousPredictor(model, smoothing_alpha=0.5, min_confidence=0.45, min_dwell=2)
     out_a = [p1.update_window(w) for w in np.concatenate([prefix, future_a], axis=0)]
@@ -130,3 +130,15 @@ def test_predict_recording_matches_window_updates_and_summary():
     assert 0.0 <= rec_out.raw_flip_rate <= 1.0
     as_dict = rec_out.to_dict()
     assert "coverage" in as_dict and "flip_rate" in as_dict and "majority_label" in as_dict
+
+
+def test_continuous_predictor_rejects_channel_mismatch():
+    model32, x32 = _fitted_model()
+    rng = np.random.default_rng(17)
+    x16 = np.abs(rng.normal(size=(16 * 39, 16, 20))).astype(np.float32)
+    y = np.repeat(np.arange(1, 17, dtype=np.int64), 39)
+    model16 = myoe.fit_head(myoe.load_pretrained(feature_set="rms16"), x16, y)
+    with pytest.raises(ValueError):
+        ContinuousPredictor(model32).update_window(x16[0])
+    with pytest.raises(ValueError):
+        ContinuousPredictor(model16).update_window(x32[0])

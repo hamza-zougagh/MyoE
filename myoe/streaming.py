@@ -146,7 +146,7 @@ class StreamingSession:
                     if flags:
                         self.window_quality_flags.append((self._next_hop, flags))
                 local_edges = [e - start_idx for e in edges]
-                features = preprocess_window_numpy(win_raw, local_edges)
+                features = preprocess_window_numpy(win_raw, local_edges, feature_set=self.model.feature_set)
                 outputs.append(self.predictor.update_window(features))
                 self._next_hop += 1
 

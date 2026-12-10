@@ -7,11 +7,12 @@ import myoe
 from myoe import ContinuousPredictor, StreamingSession, load_numpy_model
 
 
-def _models():
+def _models(feature_set="rms_wl32"):
+    in_ch = 32 if feature_set == "rms_wl32" else 16
     rng = np.random.default_rng(13)
-    x = np.abs(rng.normal(size=(16 * 39, 16, 20))).astype(np.float32)
+    x = np.abs(rng.normal(size=(16 * 39, in_ch, 20))).astype(np.float32)
     y = np.repeat(np.arange(1, 17, dtype=np.int64), 39)
-    torch_model = myoe.fit_head(myoe.load_pretrained(), x, y)
+    torch_model = myoe.fit_head(myoe.load_pretrained(feature_set=feature_set), x, y)
     buf = io.BytesIO()
     myoe.save_model(torch_model, buf)
     buf.seek(0)
@@ -82,3 +83,31 @@ def test_streaming_session_optional_window_quality_flags():
     assert len(steps) > 0
     assert len(s.window_quality_flags) == len(steps)
     assert all("channel_flatline" in flags for _, flags in s.window_quality_flags)
+
+
+def test_streaming_session_supports_legacy_rms16_model():
+    torch_model, np_model = _models("rms16")
+    rng = np.random.default_rng(71)
+    recording = 0.05 * rng.standard_normal((10240, 16))
+    batch_out = ContinuousPredictor(torch_model, smoothing_alpha=0.5, min_confidence=0.45).predict_recording(recording)
+    session = StreamingSession(np_model, smoothing_alpha=0.5, min_confidence=0.45)
+    streamed = []
+    cropped = recording[1024:9216].T
+    for start in range(0, cropped.shape[1], 64):
+        streamed.extend(session.push_samples(cropped[:, start : start + 64]))
+    assert len(streamed) == 39
+    assert [s.predicted_label for s in streamed] == batch_out.predicted_labels
+    assert np.max(np.abs(np.stack([s.probabilities for s in streamed]) - batch_out.probabilities)) <= 1e-5
+
+
+def test_streaming_session_rejects_nan_and_recovers_after_reset():
+    _, np_model = _models("rms_wl32")
+    rng = np.random.default_rng(55)
+    cropped = (0.05 * rng.standard_normal((8192, 16))).T
+    bad = cropped[:, :500].copy()
+    bad[2, 50] = np.nan
+    s = StreamingSession(np_model)
+    with pytest.raises(ValueError):
+        s.push_samples(bad)
+    s.reset()
+    assert len(s.push_samples(cropped)) == 39

@@ -1,16 +1,16 @@
-"""Original E encoder, personalization, and CPU inference."""
+"""MyoE encoder (v0.3.0 rms_wl32 default + legacy rms16 support), personalization, and CPU inference."""
 from __future__ import annotations
 
 import copy
 import hashlib
 import io
 import json
-import zipfile
 import math
 from fractions import Fraction
 from importlib.resources import files
 from pathlib import Path
 from typing import Literal
+import zipfile
 
 import numpy as np
 import torch
@@ -19,18 +19,31 @@ from scipy.special import logsumexp
 from threadpoolctl import threadpool_limits
 from torch import nn
 
-SOURCE_STATE_HASH = "46efd84b1f06befb2e2c9ffa66dc37977cbb6d6a8e57e62d951ae99c88204178"
-_METADATA_FILENAME = "metadata.json"
-_METADATA_MAX_BYTES = 4096
-_METADATA_KEYS = frozenset({
-    "personalization_mode",
-    "adaptation_steps",
-    "warmup_steps",
-    "schedule_total_steps",
-    "schedule_type",
-    "peak_lr",
-    "min_lr",
-})
+from .numpy_runtime import (
+    CHANNELS_TO_FEATURE_SET,
+    DEFAULT_FEATURE_SET,
+    FEATURE_SET_CHANNELS,
+    _METADATA_FILENAME,
+    _read_npz_archive,
+    encoder_schema_for_channels,
+    preprocess_window_numpy,
+    sample_index as _sample_index,
+    validate_feature_set,
+    validate_metadata,
+    window_bin_edges,
+)
+
+SOURCE_STATE_HASHES = {
+    "rms_wl32": "e69200c093fe5e8c6deafeff482d5e7e110a2278f6cdd993b74edb8c1a8b9019",
+    "rms16": "46efd84b1f06befb2e2c9ffa66dc37977cbb6d6a8e57e62d951ae99c88204178",
+}
+SOURCE_ARTIFACTS = {
+    "rms_wl32": "data/source-rms_wl32-2101.npz",
+    "rms16": "data/source-2101.npz",
+}
+SOURCE_STATE_HASH = SOURCE_STATE_HASHES["rms_wl32"]
+LEGACY_RMS16_STATE_HASH = SOURCE_STATE_HASHES["rms16"]
+
 PERSONALIZATION_CONFIGS = {
     "standard": {
         "personalization_mode": "standard",
@@ -54,10 +67,13 @@ PERSONALIZATION_CONFIGS = {
 
 
 class Encoder(nn.Module):
-    def __init__(self):
+    def __init__(self, in_channels: int = 32):
         super().__init__()
+        if in_channels not in CHANNELS_TO_FEATURE_SET:
+            raise ValueError(f"Unsupported in_channels={in_channels}; expected 16 or 32")
+        self.in_channels = int(in_channels)
         self.layers = nn.Sequential(
-            nn.Conv1d(16, 32, 3, padding=1), nn.GroupNorm(8, 32, eps=1e-5), nn.ReLU(),
+            nn.Conv1d(self.in_channels, 32, 3, padding=1), nn.GroupNorm(8, 32, eps=1e-5), nn.ReLU(),
             nn.Conv1d(32, 64, 3, padding=1), nn.GroupNorm(8, 64, eps=1e-5), nn.ReLU())
 
     def forward(self, x):
@@ -66,9 +82,9 @@ class Encoder(nn.Module):
         return z / torch.where(norm > 0, norm, torch.ones_like(norm))
 
 
-def _new_encoder():
+def _new_encoder(in_channels: int = 32):
     with torch.random.fork_rng(devices=[]):
-        return Encoder()
+        return Encoder(in_channels=in_channels)
 
 
 def _model_hash(model):
@@ -82,48 +98,15 @@ def _model_hash(model):
     return h.hexdigest()
 
 
-def _validate_metadata(raw):
-    if not isinstance(raw, dict) or set(raw) != _METADATA_KEYS:
-        raise ValueError("Invalid personalization metadata fields")
-    mode = raw["personalization_mode"]
-    if not isinstance(mode, str) or mode not in PERSONALIZATION_CONFIGS:
-        raise ValueError("Invalid personalization mode in metadata")
-    steps = raw["adaptation_steps"]
-    warmup = raw["warmup_steps"]
-    schedule_total = raw["schedule_total_steps"]
-    if (isinstance(steps, bool) or not isinstance(steps, int) or
-            isinstance(warmup, bool) or not isinstance(warmup, int) or
-            isinstance(schedule_total, bool) or not isinstance(schedule_total, int) or
-            steps <= 0 or warmup < 0 or schedule_total <= 0 or steps > schedule_total):
-        raise ValueError("Invalid schedule step counts in metadata")
-    schedule_type = raw["schedule_type"]
-    if not isinstance(schedule_type, str) or not schedule_type:
-        raise ValueError("Invalid schedule_type in metadata")
-    peak_lr = raw["peak_lr"]
-    min_lr = raw["min_lr"]
-    if (isinstance(peak_lr, bool) or not isinstance(peak_lr, (int, float)) or
-            isinstance(min_lr, bool) or not isinstance(min_lr, (int, float)) or
-            not math.isfinite(peak_lr) or not math.isfinite(min_lr) or
-            peak_lr <= 0 or min_lr <= 0 or min_lr > peak_lr):
-        raise ValueError("Invalid learning-rate bounds in metadata")
-    return {
-        "personalization_mode": mode,
-        "adaptation_steps": steps,
-        "warmup_steps": warmup,
-        "schedule_total_steps": schedule_total,
-        "schedule_type": schedule_type,
-        "peak_lr": float(peak_lr),
-        "min_lr": float(min_lr),
-    }
-
-
 class MyoEModel:
     """A source encoder with an optional calibration-only classifier head."""
     def __init__(self, encoder, weights=None, bias=None, metadata=None):
         self.encoder = encoder.cpu().eval()
+        self.in_channels = int(self.encoder.layers[0].in_channels)
+        self.feature_set = CHANNELS_TO_FEATURE_SET[self.in_channels]
         self.weights = weights
         self.bias = bias
-        self.metadata = _validate_metadata(metadata) if metadata is not None else None
+        self.metadata = validate_metadata(metadata, in_channels=self.in_channels) if metadata is not None else None
 
     @property
     def personalization_mode(self):
@@ -133,66 +116,12 @@ class MyoEModel:
         save_model(self, path)
 
 
-def _read_payload(path):
-    """Read the bounded numeric archive without enabling pickle."""
-    if hasattr(path, "read"):
-        blob = path.read(2_000_001)
-    else:
-        with open(path, "rb") as stream:
-            blob = stream.read(2_000_001)
-    if len(blob) > 2_000_000:
-        raise ValueError("Model archive exceeds 2 MB")
-    try:
-        metadata = None
-        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            info = archive.infolist()
-            filenames = [item.filename for item in info]
-            if len(filenames) != len(set(filenames)) or sum(item.file_size for item in info) > 2_000_000:
-                raise ValueError("Invalid model archive members")
-            schema = {name: (tuple(value.shape), np.dtype("float32"))
-                      for name, value in _new_encoder().state_dict().items()}
-            head = {"head.weights": ((16, 64), np.dtype("float64")),
-                    "head.bias": ((16,), np.dtype("float64"))}
-            npy_items = [item for item in info if item.filename.endswith(".npy")]
-            meta_items = [item for item in info if item.filename == _METADATA_FILENAME]
-            if len(npy_items) + len(meta_items) != len(info):
-                raise ValueError("Invalid model archive members")
-            names = [item.filename[:-4] for item in npy_items]
-            if set(names) not in (set(schema), set(schema) | set(head)):
-                raise ValueError("Invalid model archive members")
-            if meta_items and set(names) != (set(schema) | set(head)):
-                raise ValueError("Metadata is only valid for archives with a classifier head")
-            schema.update(head)
-            for item in npy_items:
-                if item.compress_size > 2_000_000 or item.file_size > 2_000_000:
-                    raise ValueError("Model archive member exceeds limit")
-                with archive.open(item) as member:
-                    version = np.lib.format.read_magic(member)
-                    if version != (1, 0):
-                        raise ValueError("Unsupported numeric-array format")
-                    shape, fortran, dtype = np.lib.format.read_array_header_1_0(member)
-                    expected_shape, expected_dtype = schema[item.filename[:-4]]
-                    if (shape != expected_shape or dtype != expected_dtype or fortran or
-                            item.file_size - member.tell() != math.prod(shape) * dtype.itemsize):
-                        raise ValueError("Invalid numeric-array header")
-            if meta_items:
-                meta_item = meta_items[0]
-                if meta_item.compress_size > _METADATA_MAX_BYTES or meta_item.file_size > _METADATA_MAX_BYTES:
-                    raise ValueError("Model metadata exceeds size limit")
-                with archive.open(meta_item) as member:
-                    raw_meta = member.read(_METADATA_MAX_BYTES + 1)
-                if len(raw_meta) > _METADATA_MAX_BYTES:
-                    raise ValueError("Model metadata exceeds size limit")
-                metadata = _validate_metadata(json.loads(raw_meta.decode("utf-8")))
-        with np.load(io.BytesIO(blob), allow_pickle=False) as arrays:
-            payload = {name: arrays[name].copy() for name in arrays.files if name != _METADATA_FILENAME}
-    except Exception as exc:
-        raise ValueError("Invalid MyoE numeric archive") from exc
-    return payload, metadata
-
-
-def _from_payload(payload, metadata=None):
-    model = _new_encoder()
+def _from_payload(payload, metadata=None, in_channels: int | None = None):
+    if in_channels is None:
+        if "layers.0.weight" not in payload or payload["layers.0.weight"].ndim != 3:
+            raise ValueError("Invalid encoder state array")
+        in_channels = int(payload["layers.0.weight"].shape[1])
+    model = _new_encoder(in_channels=in_channels)
     schema = model.state_dict()
     names = set(schema)
     if set(payload) not in (names, names | {"head.weights", "head.bias"}):
@@ -211,20 +140,32 @@ def _from_payload(payload, metadata=None):
             raise ValueError("Invalid classifier arrays")
         if not np.isfinite(weights).all() or not np.isfinite(bias).all():
             raise ValueError("Nonfinite classifier parameters")
-        resolved_metadata = _validate_metadata(metadata) if metadata is not None else dict(PERSONALIZATION_CONFIGS["standard"])
+        if metadata is not None:
+            resolved_metadata = validate_metadata(metadata, in_channels=in_channels)
+        else:
+            resolved_metadata = {
+                **PERSONALIZATION_CONFIGS["standard"],
+                "feature_set": CHANNELS_TO_FEATURE_SET[in_channels],
+                "encoder_in_channels": in_channels,
+            }
     elif metadata is not None:
         raise ValueError("Metadata is only valid for models with a classifier head")
     return MyoEModel(model, weights, bias, metadata=resolved_metadata)
 
 
-def load_pretrained(path=None):
-    """Load the 18-source seed-2101 encoder; fit a head before prediction."""
-    path = files("myoe").joinpath("data/source-2101.npz") if path is None else path
-    payload, metadata = _read_payload(path)
-    model = _from_payload(payload, metadata=metadata)
-    if _model_hash(model.encoder) != SOURCE_STATE_HASH or model.weights is not None:
+def load_pretrained(path=None, *, feature_set: Literal["rms_wl32", "rms16"] = DEFAULT_FEATURE_SET):
+    """Load the 18-source seed-2101 encoder ('rms_wl32' default, or legacy 'rms16')."""
+    validate_feature_set(feature_set)
+    path = files("myoe").joinpath(SOURCE_ARTIFACTS[feature_set]) if path is None else path
+    payload, metadata, in_channels = _read_npz_archive(path)
+    model = _from_payload(payload, metadata=metadata, in_channels=in_channels)
+    expected_hash = SOURCE_STATE_HASHES[feature_set]
+    if _model_hash(model.encoder) != expected_hash or model.weights is not None:
         raise ValueError("Pretrained encoder identity does not match the verified source")
     return model
+
+
+load_pretrained_encoder = load_pretrained
 
 
 def save_model(model, path):
@@ -236,7 +177,7 @@ def save_model(model, path):
     buffer = io.BytesIO()
     np.savez(buffer, **arrays)
     if model.weights is not None and model.metadata is not None:
-        meta = _validate_metadata(model.metadata)
+        meta = validate_metadata(model.metadata, in_channels=model.in_channels)
         with zipfile.ZipFile(buffer, "a", compression=zipfile.ZIP_STORED) as archive:
             archive.writestr(_METADATA_FILENAME, json.dumps(meta, sort_keys=True).encode("utf-8"))
     if hasattr(path, "write"):
@@ -246,48 +187,38 @@ def save_model(model, path):
 
 
 def load_model(path):
-    """Load a schema-validated, non-pickle MyoE numeric archive."""
-    payload, metadata = _read_payload(path)
-    return _from_payload(payload, metadata=metadata)
+    """Load a schema-validated, non-pickle MyoE numeric archive (v0.1.0, v0.2.0, or v0.3.0)."""
+    payload, metadata, in_channels = _read_npz_archive(path)
+    return _from_payload(payload, metadata=metadata, in_channels=in_channels)
 
 
-def _sample_index(t):
-    value = 2048 * t + Fraction(1, 2)
-    return value.numerator // value.denominator
-
-
-def preprocess(samples, sample_rate=2048):
-    """Transform one 5-second, 16-channel physical-mV trial into 39 windows."""
+def preprocess(samples, sample_rate=2048, *, feature_set: Literal["rms_wl32", "rms16"] = DEFAULT_FEATURE_SET):
+    """Transform one 5-second, 16-channel physical-mV trial into 39 windows of shape (C_in, 20)."""
+    validate_feature_set(feature_set)
     if sample_rate != 2048:
         raise ValueError("Expected 2048 Hz samples")
     x = np.asarray(samples, dtype=np.float64)
     if x.shape != (10240, 16) or not np.isfinite(x).all():
         raise ValueError("Expected finite (10240, 16) physical-mV samples")
-    result = np.empty((39, 16, 20), dtype=np.float32)
+    c_in = FEATURE_SET_CHANNELS[feature_set]
+    result = np.empty((39, c_in, 20), dtype=np.float32)
     for k in range(39):
-        edges = [_sample_index(Fraction(1, 2) + Fraction(k, 10) + Fraction(j, 100)) for j in range(21)]
-        with np.errstate(over="raise", invalid="raise", divide="raise"):
-            try:
-                energy = np.stack([np.sqrt(np.mean(x[a:b] ** 2, axis=0, dtype=np.float64))
-                                   for a, b in zip(edges[:-1], edges[1:])], axis=1)
-                q = np.sqrt(np.mean(energy ** 2, dtype=np.float64))
-                result[k] = (np.log1p(energy / q) if q > 0 else np.zeros_like(energy)).astype(np.float32)
-            except FloatingPointError as exc:
-                raise ValueError("Signal magnitude overflows preprocessing") from exc
+        edges = window_bin_edges(k, start_offset=Fraction(1, 2))
+        result[k] = preprocess_window_numpy(x, edges, feature_set=feature_set)
     if not np.isfinite(result).all():
         raise ValueError("Nonfinite transformed windows")
     return result
 
 
-def _windows(windows):
+def _windows(windows, expected_channels: int):
     x = np.asarray(windows, dtype=np.float32)
-    if x.ndim != 3 or x.shape[1:] != (16, 20) or not len(x) or not np.isfinite(x).all():
-        raise ValueError("Expected finite windows with shape (N,16,20)")
+    if x.ndim != 3 or x.shape[1:] != (expected_channels, 20) or not len(x) or not np.isfinite(x).all():
+        raise ValueError(f"Expected finite windows with shape (N,{expected_channels},20)")
     return np.ascontiguousarray(x)
 
 
-def _calibration(windows, labels):
-    x = _windows(windows)
+def _calibration(windows, labels, expected_channels: int):
+    x = _windows(windows, expected_channels)
     y = np.asarray(labels)
     if y.shape != (len(x),) or not np.issubdtype(y.dtype, np.integer) or set(y.tolist()) != set(range(1, 17)):
         raise ValueError("Calibration must contain integer gesture labels 1 through 16")
@@ -305,7 +236,7 @@ def _features(encoder, x):
 
 def fit_head(model, windows, labels):
     """Fit only the original calibration classifier on a frozen encoder."""
-    x, y = _calibration(windows, labels)
+    x, y = _calibration(windows, labels, model.in_channels)
     with threadpool_limits(limits=1):
         features = _features(model.encoder, x)
     counts = np.bincount(y, minlength=17)
@@ -368,10 +299,11 @@ def personalize(model, windows, labels, mode: Literal["standard", "fast"] = "sta
         raise ValueError("num_threads must be a positive integer")
     config = PERSONALIZATION_CONFIGS[mode]
     total_steps = config["adaptation_steps"]
-    x, y = _calibration(windows, labels)
+    x, y = _calibration(windows, labels, model.in_channels)
     if not isinstance(seed, int) or not isinstance(participant, int) or not isinstance(draw, int) or participant < 1 or draw < 0:
         raise ValueError("seed, participant and draw must be integer stream coordinates")
-    if model.weights is not None or _model_hash(model.encoder) != SOURCE_STATE_HASH:
+    expected_hash = SOURCE_STATE_HASHES.get(model.feature_set)
+    if model.weights is not None or _model_hash(model.encoder) != expected_hash:
         raise ValueError("Personalization must start from the verified source encoder")
     encoder = copy.deepcopy(model.encoder).train()
     # Isolate initialization from the caller's RNG even though these parameters are reset.
@@ -416,18 +348,22 @@ def personalize(model, windows, labels, mode: Literal["standard", "fast"] = "sta
         if torch.get_num_threads() != prev_threads:
             torch.set_num_threads(prev_threads)
     fitted = fit_head(MyoEModel(encoder), x, y)
-    fitted.metadata = dict(config)
+    fitted.metadata = {
+        **config,
+        "feature_set": model.feature_set,
+        "encoder_in_channels": model.in_channels,
+    }
     return fitted
 
 
 def predict_windows(model, windows):
     if model.weights is None or model.bias is None:
         raise ValueError("Fit a calibration head or personalize before prediction")
-    x = _windows(windows)
+    x = _windows(windows, model.in_channels)
     logits = _features(model.encoder, x) @ model.weights.T + model.bias
     probabilities = np.exp(logits - logsumexp(logits, axis=1, keepdims=True))
     return {"labels": logits.argmax(axis=1) + 1, "probabilities": probabilities}
 
 
 def predict_recording(model, samples, sample_rate=2048):
-    return predict_windows(model, preprocess(samples, sample_rate=sample_rate))
+    return predict_windows(model, preprocess(samples, sample_rate=sample_rate, feature_set=model.feature_set))

@@ -9,18 +9,20 @@ import zipfile
 from myoe.core import PERSONALIZATION_CONFIGS, _learning_rate, _model_hash
 
 
-def support():
+def support(in_channels=32):
     rng = np.random.default_rng(42)
-    x = np.abs(rng.normal(size=(16 * 39, 16, 20))).astype(np.float32)
+    x = np.abs(rng.normal(size=(16 * 39, in_channels, 20))).astype(np.float32)
     return x, np.repeat(np.arange(1, 17, dtype=np.int64), 39)
 
 
 def test_version_exposed():
-    assert myoe.__version__ == "0.2.0"
+    assert myoe.__version__ == "0.3.0"
 
 
 def test_preprocess_shape_zero_and_input_validation():
-    assert np.array_equal(myoe.preprocess(np.zeros((10240, 16))), np.zeros((39,16,20), np.float32))
+    assert np.array_equal(myoe.preprocess(np.zeros((10240, 16))), np.zeros((39, 32, 20), np.float32))
+    assert np.array_equal(myoe.preprocess(np.zeros((10240, 16)), feature_set="rms16"), np.zeros((39, 16, 20), np.float32))
+    with pytest.raises(ValueError): myoe.preprocess(np.zeros((10240,16)), feature_set="unknown")
     with pytest.raises(ValueError): myoe.preprocess(np.zeros((100,16)))
     with pytest.raises(ValueError): myoe.preprocess(np.zeros((10240,16)), 1000)
     x = np.zeros((10240,16)); x[0,0] = np.nan
@@ -29,7 +31,12 @@ def test_preprocess_shape_zero_and_input_validation():
 
 def test_pretrained_head_roundtrip_and_deterministic_prediction():
     model = myoe.load_pretrained()
-    assert _model_hash(model.encoder) == '46efd84b1f06befb2e2c9ffa66dc37977cbb6d6a8e57e62d951ae99c88204178'
+    assert model.feature_set == "rms_wl32" and model.in_channels == 32
+    assert sum(p.numel() for p in model.encoder.parameters()) == 9504
+    assert _model_hash(model.encoder) == 'e69200c093fe5e8c6deafeff482d5e7e110a2278f6cdd993b74edb8c1a8b9019'
+    legacy_source = myoe.load_pretrained(feature_set="rms16")
+    assert legacy_source.feature_set == "rms16" and legacy_source.in_channels == 16
+    assert _model_hash(legacy_source.encoder) == '46efd84b1f06befb2e2c9ffa66dc37977cbb6d6a8e57e62d951ae99c88204178'
     x, y = support()
     with pytest.raises(ValueError): myoe.predict_windows(model, x)
     calibrated = myoe.fit_head(model, x, y)
@@ -109,8 +116,13 @@ def test_personalize_standard_matches_default_and_roundtrip():
     assert _model_hash(default_model.encoder) == _model_hash(explicit_standard.encoder)
     assert np.array_equal(default_model.weights, explicit_standard.weights)
     assert np.array_equal(default_model.bias, explicit_standard.bias)
+    expected_meta = {
+        **PERSONALIZATION_CONFIGS["standard"],
+        "feature_set": "rms_wl32",
+        "encoder_in_channels": 32,
+    }
     assert default_model.personalization_mode == "standard"
-    assert default_model.metadata == PERSONALIZATION_CONFIGS["standard"]
+    assert default_model.metadata == expected_meta
     buf = io.BytesIO()
     myoe.save_model(default_model, buf)
     buf.seek(0)
@@ -119,7 +131,7 @@ def test_personalize_standard_matches_default_and_roundtrip():
     assert np.array_equal(restored.weights, default_model.weights)
     assert np.array_equal(restored.bias, default_model.bias)
     assert restored.personalization_mode == "standard"
-    assert restored.metadata == PERSONALIZATION_CONFIGS["standard"]
+    assert restored.metadata == expected_meta
 
 
 def test_personalize_fast_mode_schedule_determinism_and_roundtrip():
@@ -150,6 +162,8 @@ def test_personalize_fast_mode_schedule_determinism_and_roundtrip():
         "schedule_type": "truncated_from_2000_cosine",
         "peak_lr": 0.001,
         "min_lr": 0.00001,
+        "feature_set": "rms_wl32",
+        "encoder_in_channels": 32,
     }
     pred = myoe.predict_windows(fast_a, x[:16])
     assert pred["probabilities"].shape == (16, 16)
@@ -170,30 +184,57 @@ def test_personalize_fast_mode_schedule_determinism_and_roundtrip():
     assert np.array_equal(pred["probabilities"], restored_pred["probabilities"])
 
 
-def test_legacy_v010_archive_loads_cleanly_without_metadata():
-    model = myoe.load_pretrained()
-    x, y = support()
-    calibrated = myoe.fit_head(model, x, y)
-    # Construct a legacy v0.1.0 NPZ containing only encoder + head arrays and no metadata.json.
+def test_legacy_v010_and_v020_rms16_archives_load_predict_and_fail_closed():
+    legacy_src = myoe.load_pretrained(feature_set="rms16")
+    x16, y = support(in_channels=16)
+    calibrated = myoe.fit_head(legacy_src, x16, y)
     arrays = {name: value.detach().cpu().numpy().copy() for name, value in calibrated.encoder.state_dict().items()}
     arrays["head.weights"] = calibrated.weights.copy()
     arrays["head.bias"] = calibrated.bias.copy()
-    legacy_buf = io.BytesIO()
-    np.savez(legacy_buf, **arrays)
-    legacy_buf.seek(0)
-    with zipfile.ZipFile(legacy_buf) as archive:
+
+    # 1. v0.1.0 legacy archive (no metadata.json)
+    legacy_v010 = io.BytesIO()
+    np.savez(legacy_v010, **arrays)
+    legacy_v010.seek(0)
+    with zipfile.ZipFile(legacy_v010) as archive:
         assert "metadata.json" not in archive.namelist()
-    legacy_buf.seek(0)
-    restored = myoe.load_model(legacy_buf)
-    assert _model_hash(restored.encoder) == _model_hash(calibrated.encoder)
-    assert np.array_equal(restored.weights, calibrated.weights)
-    assert np.array_equal(restored.bias, calibrated.bias)
-    assert restored.personalization_mode == "standard"
-    assert restored.metadata == PERSONALIZATION_CONFIGS["standard"]
-    orig_pred = myoe.predict_windows(calibrated, x[:16])
-    restored_pred = myoe.predict_windows(restored, x[:16])
-    assert np.array_equal(orig_pred["labels"], restored_pred["labels"])
-    assert np.array_equal(orig_pred["probabilities"], restored_pred["probabilities"])
+    legacy_v010.seek(0)
+    restored_v010 = myoe.load_model(legacy_v010)
+    assert restored_v010.feature_set == "rms16" and restored_v010.in_channels == 16
+    assert restored_v010.personalization_mode == "standard"
+    assert restored_v010.metadata["feature_set"] == "rms16"
+    assert restored_v010.metadata["encoder_in_channels"] == 16
+
+    # 2. v0.2.0 legacy archive (7-key metadata.json without feature_set/encoder_in_channels)
+    legacy_v020 = io.BytesIO(legacy_v010.getvalue())
+    with zipfile.ZipFile(legacy_v020, "a") as archive:
+        archive.writestr("metadata.json", json.dumps(PERSONALIZATION_CONFIGS["fast"]).encode("utf-8"))
+    legacy_v020.seek(0)
+    restored_v020 = myoe.load_model(legacy_v020)
+    assert restored_v020.feature_set == "rms16" and restored_v020.in_channels == 16
+    assert restored_v020.personalization_mode == "fast"
+
+    # Both predict a 5-second recording seamlessly via auto-dispatched rms16 preprocessing
+    rec = 0.05 * np.random.default_rng(77).standard_normal((10240, 16))
+    p_orig = myoe.predict_recording(calibrated, rec)
+    p_v010 = myoe.predict_recording(restored_v010, rec)
+    p_v020 = myoe.predict_recording(restored_v020, rec)
+    assert np.array_equal(p_orig["labels"], p_v010["labels"])
+    assert np.array_equal(p_orig["labels"], p_v020["labels"])
+    assert np.array_equal(p_orig["probabilities"], p_v010["probabilities"])
+
+    # 3. Fail closed on mismatched feature_set / encoder_in_channels metadata
+    for bad_meta in [
+        {**PERSONALIZATION_CONFIGS["standard"], "feature_set": "rms_wl32", "encoder_in_channels": 32},
+        {**PERSONALIZATION_CONFIGS["standard"], "feature_set": "rms_wl32", "encoder_in_channels": 16},
+        {**PERSONALIZATION_CONFIGS["standard"], "feature_set": "unknown", "encoder_in_channels": 16},
+    ]:
+        bad_buf = io.BytesIO(legacy_v010.getvalue())
+        with zipfile.ZipFile(bad_buf, "a") as archive:
+            archive.writestr("metadata.json", json.dumps(bad_meta).encode("utf-8"))
+        bad_buf.seek(0)
+        with pytest.raises(ValueError):
+            myoe.load_model(bad_buf)
 
 
 @pytest.mark.parametrize("bad_mode", ["turbo", "", "FAST", None, 123])
@@ -235,3 +276,12 @@ def test_malformed_metadata_in_archive_rejected():
         buf.seek(0)
         with pytest.raises(ValueError):
             myoe.load_model(buf)
+
+
+def test_preprocess_flatline_fortran_and_float32_edge_cases():
+    const_out = myoe.preprocess(np.full((10240, 16), 0.123))
+    assert np.isfinite(const_out).all() and np.all(const_out[:, 16:, :] == 0.0)
+    rng = np.random.default_rng(9)
+    sig = 0.05 * rng.standard_normal((10240, 16))
+    assert np.array_equal(myoe.preprocess(sig), myoe.preprocess(np.asfortranarray(sig)))
+    assert np.max(np.abs(myoe.preprocess(sig) - myoe.preprocess(sig.astype(np.float32)))) < 1e-5

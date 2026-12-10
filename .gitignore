@@ -15,4 +15,5 @@ user_data/
 personalized_models/
 .qa/
 !myoe/data/source-2101.npz
+!myoe/data/source-rms_wl32-2101.npz
 .venv-demo/

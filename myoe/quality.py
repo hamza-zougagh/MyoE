@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from .core import MyoEModel, _features, _sample_index, preprocess
+from .numpy_runtime import NumPyMyoEModel, preprocess_recording_numpy, sample_index as _sample_index
 
 QualityStatus = Literal["ok", "warning", "error"]
 IssueSeverity = Literal["warning", "error"]
@@ -261,7 +261,7 @@ def assess_recording_quality(
 def _embedding_cosine_margin(
     recordings: np.ndarray,
     labels: np.ndarray,
-    model: MyoEModel,
+    model,
     sample_rate: int,
 ) -> float | None:
     windows_list = []
@@ -269,7 +269,7 @@ def _embedding_cosine_margin(
     for rec, label in zip(recordings, labels):
         if not np.isfinite(rec).all():
             continue
-        windows_list.append(preprocess(rec, sample_rate=sample_rate))
+        windows_list.append(preprocess_recording_numpy(rec, sample_rate=sample_rate, feature_set=model.feature_set))
         window_labels_list.append(np.full(39, int(label), dtype=np.int64))
     if not windows_list:
         return None
@@ -279,7 +279,11 @@ def _embedding_cosine_margin(
     if len(unique_classes) < 2:
         return None
 
-    embeddings = _features(model.encoder, windows)
+    if isinstance(model, NumPyMyoEModel):
+        embeddings = model.encode(windows)
+    else:
+        from .core import _features
+        embeddings = _features(model.encoder, windows)
     norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
     embeddings = np.divide(embeddings, np.where(norms > 0, norms, 1.0))
 
@@ -305,7 +309,7 @@ def assess_calibration_quality(
     recordings: np.ndarray,
     labels: np.ndarray,
     *,
-    model: MyoEModel | None = None,
+    model=None,
     sample_rate: int = 2048,
     thresholds: QualityThresholds | None = None,
 ) -> CalibrationQualityReport:
@@ -316,8 +320,10 @@ def assess_calibration_quality(
     y = np.asarray(labels)
     if y.shape != (len(recs),):
         raise ValueError("Expected calibration labels with shape (N,)")
-    if model is not None and not isinstance(model, MyoEModel):
-        raise TypeError("Expected a MyoEModel or None")
+    if model is not None and not isinstance(model, NumPyMyoEModel):
+        from .core import MyoEModel
+        if not isinstance(model, MyoEModel):
+            raise TypeError("Expected a MyoEModel, NumPyMyoEModel, or None")
 
     cfg = thresholds if thresholds is not None else QualityThresholds()
     issues: list[QualityIssue] = []

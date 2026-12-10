@@ -1,0 +1,22 @@
+{
+  "artifact": "source-rms_wl32-2101.npz",
+  "description": "MyoE v0.3.0 rms_wl32 encoder pretrained on 18 GRABMyo Session 1 source participants, seed 2101; no target head or target data",
+  "feature_set": "rms_wl32",
+  "in_channels": 32,
+  "seed": 2101,
+  "source_participants": 18,
+  "updates": 20000,
+  "encoder_params": 9504,
+  "original_checkpoint_sha256": "373c67eaa47ca87959c8d0c09335bcff3628504be6dbcd0058563dffdb8bf1d5",
+  "encoder_state_sha256": "e69200c093fe5e8c6deafeff482d5e7e110a2278f6cdd993b74edb8c1a8b9019",
+  "packaged_checkpoint_sha256": "ff3505eb70507e9f89f0c7c07047edf05ac75485d3f72495b3d8503004c35607",
+  "source_trials": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ]
+}

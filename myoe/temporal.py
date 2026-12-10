@@ -119,6 +119,8 @@ class ContinuousPredictor:
             raise ValueError("Fit a calibration head or personalize before prediction")
         self.model = model
         self._is_numpy = is_numpy
+        self._in_channels = int(model.in_channels)
+        self._feature_set = model.feature_set
         self.config = config if config is not None else TemporalConfig(
             smoothing_alpha=smoothing_alpha,
             min_confidence=min_confidence,
@@ -143,17 +145,17 @@ class ContinuousPredictor:
 
     def _window_to_logits(self, window_or_features: np.ndarray) -> np.ndarray:
         arr = np.asarray(window_or_features)
-        if arr.ndim == 2 and arr.shape == (16, 20):
+        if arr.ndim == 2 and arr.shape == (self._in_channels, 20):
             x = np.ascontiguousarray(arr, dtype=np.float32)
             if not np.isfinite(x).all():
-                raise ValueError("Expected finite window features with shape (16, 20)")
+                raise ValueError(f"Expected finite window features with shape ({self._in_channels}, 20)")
             if self._is_numpy:
                 return self.model.logits_from_windows(x)[0]
             import torch
             with torch.inference_mode():
                 feat = self.model.encoder(torch.from_numpy(x[None])).numpy()[0].astype(np.float64)
             return feat @ self._weights_t + self._bias
-        if arr.ndim == 3 and arr.shape == (1, 16, 20):
+        if arr.ndim == 3 and arr.shape == (1, self._in_channels, 20):
             return self._window_to_logits(arr[0])
         if arr.ndim == 1 and arr.shape == (64,):
             feat = np.asarray(arr, dtype=np.float64)
@@ -162,7 +164,7 @@ class ContinuousPredictor:
             return feat @ self._weights_t + self._bias
         if arr.ndim == 2 and arr.shape == (1, 64):
             return self._window_to_logits(arr[0])
-        raise ValueError("Expected a single preprocessed window (16, 20) or 64-D embedding (64,)")
+        raise ValueError(f"Expected a single preprocessed window ({self._in_channels}, 20) or 64-D embedding (64,)")
 
     def _step_from_logits(self, raw_logits: np.ndarray) -> StepPrediction:
         if self._ema_logits is None or self._alpha == 1.0:
@@ -225,7 +227,7 @@ class ContinuousPredictor:
         """Run causal prediction over all 39 windows of a 5-second recording."""
         if reset:
             self.reset()
-        windows = preprocess_recording_numpy(recording, sample_rate=sample_rate)
+        windows = preprocess_recording_numpy(recording, sample_rate=sample_rate, feature_set=self._feature_set)
         if self._is_numpy:
             logits_batch = self.model.logits_from_windows(windows)
         else:

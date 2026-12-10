@@ -15,13 +15,14 @@ from .temporal import (
     TemporalConfig,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 _CORE_EXPORTS = frozenset({
     "MyoEModel",
     "fit_head",
     "load_model",
     "load_pretrained",
+    "load_pretrained_encoder",
     "personalize",
     "predict_recording",
     "predict_windows",
@@ -41,6 +42,7 @@ __all__ = [
     "__version__",
     "MyoEModel",
     "load_pretrained",
+    "load_pretrained_encoder",
     "preprocess",
     "personalize",
     "fit_head",

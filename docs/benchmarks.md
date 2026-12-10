@@ -2,10 +2,12 @@
 
 ## Completed studies
 
-| Study | Encoder source pool | Target group | Budget 1 E macro-F1 | Budget 3 E macro-F1 | Interpretation |
+| Study | Encoder | Target group | Budget 1 macro-F1 | Budget 3 macro-F1 | Interpretation |
 |---|---|---|---:|---:|---|
-| Session 1 Study 2 | 18 Session 1 people, three seeds | 25 source-disjoint targets | 0.6447 | 0.7476 | Exploratory |
-| Session 2 A/C/E | Same 18 Session 1 people, three seeds | Same 25 targets on another day | 0.6846 | 0.7786 | Prospective within-cohort cross-session |
+| Session 1 Study 2 | `rms16` (18 sources, 3 seeds) | 25 source-disjoint targets | 0.6447 | 0.7476 | Exploratory |
+| Session 2 A/C/E | `rms16` (same 18 sources, 3 seeds) | Same 25 targets on another day | 0.6846 | 0.7786 | Prospective within-cohort cross-session |
+| Session 1 Multi-Seed | **`rms_wl32` (`v0.3.0`, 3 seeds)** | 25 source-disjoint targets | **0.6686** (`+0.0240`) | **0.7753** (`+0.0277`) | Multi-seed confirmation (20/25 >+0.01, 2/25 <-0.01) |
+| Session 2 Cross-Session | **`rms_wl32` (`v0.3.0`, 3 seeds)** | Same 25 targets on another day | **0.7053** (`+0.0207`) | **0.8019** (`+0.0233`) | Previously examined cross-session consistency (not untouched cohort) |
 
 Budget-one means average three calibration draws by three seeds within person. Budget-three means average three seeds within person. Twenty-five person means are then weighted equally. The values do not isolate the single seed-2101 release artifact.
 
@@ -44,15 +46,15 @@ Exploratory GRABMyo Session 1 evaluation (`truncated_1000`, 1,000 updates on the
 - **1-shot calibration (recommended for Fast mode)**: all-seeds mean macro-F1 delta `-0.0019` (`0/25` `< -0.01`, worst `-0.0069`); seed-2101 all-draws mean delta `-0.0023` (`1/25` `< -0.01`); 100% stable; ~1.72×–1.93× faster.
 - **3-shot calibration (optional/caveated)**: all-seeds mean macro-F1 delta `-0.0059` (`7/25` `< -0.01`, worst `-0.0142`; seed-2101 `4/25` `< -0.01`, worst `-0.0186`). `Standard` (`T=2000`) remains the default for multi-repetition calibration.
 
-Synthetic CPU software timings from `python benchmarks/latency.py` (Windows 11, Ryzen 5 CPU, Python 3.14.4, PyTorch 2.15.0+cpu, MyoE 0.2.0, one CPU thread + opt-in 2-thread personalization check, 100 warmups and 1,000 timed calls; fabricated inputs, not recognition outcomes):
+Synthetic CPU software timings from `python benchmarks/latency.py` (Windows 11, Ryzen 5 CPU, Python 3.14.4, PyTorch 2.15.0+cpu, MyoE 0.3.0 `rms_wl32` 10,544 params, one CPU thread + opt-in 2-thread personalization check, 100 warmups and 1,000 timed calls; fabricated inputs, not recognition outcomes):
 
 | Mode | Updates | Personalization (1t / 2t) | Single-window preproc + inference: Torch vs. NumPy (median / p95) | Causal `update_window` (median / p95) | Causal EMA+dwell+abstention overhead (median / p95) | Archive size |
 |---|---:|---:|---:|---:|---:|---:|
-| `standard` | 2,000 | 18.25 s / 12.99 s | 0.758 / 0.914 ms vs. **0.454 / 0.476 ms** | 0.232 / 0.261 ms | 0.018 / 0.018 ms | 43,084 bytes |
-| `fast` | 1,000 | 8.28 s / 6.32 s | 0.761 / 0.855 ms vs. **0.454 / 0.470 ms** | 0.230 / 0.248 ms | 0.018 / 0.018 ms | 43,093 bytes |
+| `standard` | 2,000 | 19.44 s / 12.86 s | 1.194 / 1.336 ms vs. **0.728 / 0.786 ms** | 0.239 / 0.253 ms | 0.018 / 0.018 ms | 49,282 bytes |
+| `fast` | 1,000 | 8.54 s / 6.39 s | 1.239 / 1.513 ms vs. **0.794 / 0.910 ms** | 0.239 / 0.288 ms | 0.018 / 0.018 ms | 49,291 bytes |
 
-- `assess_recording_quality` over a full 5-second, 16-channel synthetic recording measured **2.469 ms median / 2.536 ms p95**.
-- `StreamingSession.push_samples` with 32-sample chunks (15.62 ms hardware-packet equivalent at 2,048 Hz) over a 4-second stream (39 hops, pure-NumPy backend) measured **49.85 ms median / 51.01 ms p95** total (**1.278 ms/hop**, **80.2× real-time**; software streaming only, not connected to physical sEMG hardware).
+- `assess_recording_quality` over a full 5-second, 16-channel synthetic recording measured **2.604 ms median / 2.647 ms p95**.
+- `StreamingSession.push_samples` with 32-sample chunks (15.62 ms hardware-packet equivalent at 2,048 Hz) over a 4-second stream (39 hops, `rms_wl32` pure-NumPy backend) measured **56.93 ms median / 57.66 ms p95** total (**1.460 ms/hop**, **70.3× real-time**; software streaming only, not connected to physical sEMG hardware).
 
 ## Exploratory Session 1 causal smoothing, abstention & quality diagnostics
 
