@@ -10,11 +10,11 @@ This research prototype operates on recorded sEMG. It has not been clinically va
 
 ```mermaid
 flowchart LR
-  A[32 channels (16 RMS + 16 WL) × 20 bins] --> B[Conv1d 32→32 · GroupNorm · ReLU]
-  B --> C[Conv1d 32→64 · GroupNorm · ReLU]
-  C --> D[Temporal mean · L2 normalization]
-  D --> E[64-dimensional embedding]
-  E --> F[Calibration-only 16-class linear head]
+  A["32 channels (16 RMS + 16 WL) × 20 bins"] --> B["Conv1d 32→32 · GroupNorm · ReLU"]
+  B --> C["Conv1d 32→64 · GroupNorm · ReLU"]
+  C --> D["Temporal mean · L2 normalization"]
+  D --> E["64-dimensional embedding"]
+  E --> F["Calibration-only 16-class linear head"]
 ```
 
 In `v0.3.0`, the default `rms_wl32` source encoder contains 9,504 parameters (10,544 including its affine head). Legacy `v0.1.0`/`v0.2.0` 16-channel `rms16` personalized archives (7,968 / 9,008 parameters) remain fully supported via automatic channel inference. Standard personalization (`mode="standard"`, default) performs 2,000 updates on labeled calibration examples, then refits the final head using only calibration examples. Optional Fast personalization (`mode="fast"`) runs 1,000 updates on the same 2,000-step warmup-plus-cosine schedule before refitting the head. The source checkpoint requires a fitted head before prediction.
